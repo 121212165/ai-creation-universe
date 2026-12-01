@@ -68,11 +68,17 @@ function storageRead(key, fallback) {
   }
 }
 
+function storageReadArray(key) {
+  const value = storageRead(key, []);
+  return Array.isArray(value) ? value : [];
+}
+
 function storageWrite(key, value) {
   try {
     window.localStorage.setItem(key, JSON.stringify(value));
+    return true;
   } catch {
-    // Keep the gallery usable if browser storage is unavailable or full.
+    return false;
   }
 }
 
@@ -299,7 +305,7 @@ function DetailDialog({ work, saved, liked, onClose, onSave, onLike, onRemix, no
           </div>
           <div className="detail-info-column">
             <div className="detail-type"><TypeIconComponent size={14} />{TYPE_NAMES[work.type]}<span>·</span>{work.date || '刚刚加入'}</div>
-            <h2 id="detail-title">{work.title}</h2>
+            <h2 id="detail-title" data-dialog-initial-focus tabIndex={-1}>{work.title}</h2>
             <p className="detail-description">{work.description}</p>
             <button className="detail-creator" onClick={() => notify(`${work.creator} 的创作者主页即将开放`)}>
               <span className="creator-avatar creator-avatar-large">{work.creator.slice(0, 1).toUpperCase()}</span>
@@ -338,10 +344,10 @@ function SubmitDialog({ draft, setDraft, onClose, onSubmit }) {
       <section className="submit-dialog" role="dialog" aria-modal="true" aria-labelledby="submit-title">
         <div className="submit-heading">
           <div><span className="eyebrow">ADD TO THE ARCHIVE / 001</span><h2 id="submit-title">把你的作品放进来。</h2></div>
-          <button className="icon-button" onClick={onClose} aria-label="关闭"><X size={18} /></button>
+          <button type="button" className="icon-button" onClick={onClose} aria-label="关闭"><X size={18} /></button>
         </div>
         <form onSubmit={onSubmit} className="submit-form">
-          <label>作品名称<input required maxLength={72} value={draft.title} onChange={update('title')} placeholder="给它一个名字" /></label>
+          <label>作品名称<input data-dialog-initial-focus required maxLength={72} value={draft.title} onChange={update('title')} placeholder="给它一个名字" /></label>
           <div className="form-row">
             <label>作品类型<select required value={draft.type} onChange={update('type')}>{MEDIA_TYPES.filter((type) => type.id !== 'all').map((type) => <option value={type.id} key={type.id}>{type.label}</option>)}</select></label>
             <label>创作者<input required maxLength={36} value={draft.creator} onChange={update('creator')} placeholder="你的名字" /></label>
@@ -359,9 +365,9 @@ function SubmitDialog({ draft, setDraft, onClose, onSubmit }) {
 }
 
 function App() {
-  const [customWorks, setCustomWorks] = useState(() => storageRead('aftr-custom-works', []));
-  const [savedIds, setSavedIds] = useState(() => storageRead('aftr-saved-ids', []));
-  const [likedIds, setLikedIds] = useState(() => storageRead('aftr-liked-ids', []));
+  const [customWorks, setCustomWorks] = useState(() => storageReadArray('aftr-custom-works'));
+  const [savedIds, setSavedIds] = useState(() => storageReadArray('aftr-saved-ids').filter((id) => typeof id === 'string'));
+  const [likedIds, setLikedIds] = useState(() => storageReadArray('aftr-liked-ids').filter((id) => typeof id === 'string'));
   const [activeType, setActiveType] = useState('all');
   const [activeView, setActiveView] = useState('discover');
   const [sortMode, setSortMode] = useState('featured');
@@ -372,22 +378,68 @@ function App() {
   const [notice, setNotice] = useState('');
   const [draft, setDraft] = useState({ title: '', type: 'image', creator: '', model: '', description: '', prompt: '', mediaUrl: '' });
   const searchRef = useRef(null);
+  const dialogReturnFocusRef = useRef(null);
   const works = useMemo(() => [...customWorks, ...STARTER_WORKS], [customWorks]);
-
-  useEffect(() => { storageWrite('aftr-custom-works', customWorks); }, [customWorks]);
-  useEffect(() => { storageWrite('aftr-saved-ids', savedIds); }, [savedIds]);
-  useEffect(() => { storageWrite('aftr-liked-ids', likedIds); }, [likedIds]);
 
   useEffect(() => {
     if (!selectedWork && !submitOpen) return undefined;
-    const handleKey = (event) => event.key === 'Escape' && (setSelectedWork(null), setSubmitOpen(false));
+    const dialog = document.querySelector('.detail-dialog, .submit-dialog');
+    const focusableSelector = 'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+    const focusInitial = () => {
+      const target = dialog?.querySelector('[data-dialog-initial-focus]') || dialog?.querySelector(focusableSelector) || dialog;
+      target?.focus({ preventScroll: true });
+    };
+    focusInitial();
+
+    const handleKey = (event) => {
+      if (event.key === 'Escape') {
+        setSelectedWork(null);
+        setSubmitOpen(false);
+        return;
+      }
+      if (event.key !== 'Tab' || !dialog) return;
+
+      const focusable = [...dialog.querySelectorAll(focusableSelector)].filter((element) => element.getClientRects().length > 0);
+      if (!focusable.length) {
+        event.preventDefault();
+        dialog.focus();
+        return;
+      }
+
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && (document.activeElement === first || !dialog.contains(document.activeElement))) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && (document.activeElement === last || !dialog.contains(document.activeElement))) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
     document.addEventListener('keydown', handleKey);
     document.body.classList.add('has-dialog-open');
     return () => {
       document.removeEventListener('keydown', handleKey);
       document.body.classList.remove('has-dialog-open');
+      if (!document.querySelector('.detail-dialog, .submit-dialog')) {
+        const returnFocus = dialogReturnFocusRef.current;
+        if (returnFocus?.isConnected) returnFocus.focus({ preventScroll: true });
+        dialogReturnFocusRef.current = null;
+      }
     };
   }, [selectedWork, submitOpen]);
+
+  useEffect(() => {
+    const handleSearchShortcut = (event) => {
+      if (event.key !== '/' || event.altKey || event.ctrlKey || event.metaKey || event.defaultPrevented) return;
+      const target = event.target;
+      if (target instanceof HTMLElement && target.closest('input, textarea, select, [contenteditable="true"], [role="dialog"]')) return;
+      event.preventDefault();
+      searchRef.current?.focus();
+    };
+    document.addEventListener('keydown', handleSearchShortcut);
+    return () => document.removeEventListener('keydown', handleSearchShortcut);
+  }, []);
 
   useEffect(() => {
     if (!notice) return undefined;
@@ -410,15 +462,33 @@ function App() {
   }, [works, activeType, activeView, savedIds, query, sortMode]);
 
   const notify = (message) => setNotice(message);
-  const toggleSaved = (id) => setSavedIds((current) => current.includes(id) ? current.filter((item) => item !== id) : [id, ...current]);
-  const toggleLiked = (id) => setLikedIds((current) => current.includes(id) ? current.filter((item) => item !== id) : [id, ...current]);
+  const toggleSaved = (id) => {
+    const next = savedIds.includes(id) ? savedIds.filter((item) => item !== id) : [id, ...savedIds];
+    setSavedIds(next);
+    if (!storageWrite('aftr-saved-ids', next)) notify('收藏只在当前页面生效；浏览器存储不可用，刷新后不会保留。');
+  };
+  const toggleLiked = (id) => {
+    const next = likedIds.includes(id) ? likedIds.filter((item) => item !== id) : [id, ...likedIds];
+    setLikedIds(next);
+    if (!storageWrite('aftr-liked-ids', next)) notify('喜欢只在当前页面生效；浏览器存储不可用，刷新后不会保留。');
+  };
 
   const chooseView = (view) => {
     setActiveView(view);
     setMobileMenuOpen(false);
   };
 
+  const openWork = (work) => {
+    if (!selectedWork && !submitOpen) {
+      dialogReturnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    }
+    setSelectedWork(work);
+  };
+
   const openSubmit = (work = null) => {
+    if (!selectedWork && !submitOpen) {
+      dialogReturnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    }
     setDraft({
       title: work ? `Remix — ${work.title}` : '',
       type: work?.type || 'image',
@@ -444,13 +514,17 @@ function App() {
       date: new Date().toISOString().slice(0, 10),
       tags: ['社区投稿', TYPE_NAMES[draft.type]],
     };
-    setCustomWorks((current) => [newWork, ...current]);
+    const nextWorks = [newWork, ...customWorks];
+    const persisted = storageWrite('aftr-custom-works', nextWorks);
+    setCustomWorks(nextWorks);
     setActiveType('all');
     setActiveView('discover');
     setSortMode('latest');
     setQuery('');
     setSubmitOpen(false);
-    setNotice('作品已加入本地档案馆');
+    setNotice(persisted
+      ? '作品已加入此浏览器的作品集'
+      : '作品已临时加入当前页面；浏览器存储不可用，刷新后不会保留。');
   };
 
   const cycleSort = () => setSortMode((current) => current === 'featured' ? 'latest' : current === 'latest' ? 'popular' : 'featured');
@@ -529,7 +603,7 @@ function App() {
 
           {filteredWorks.length ? (
             <div className="works-masonry">
-              {filteredWorks.map((work, index) => <WorkCard key={work.id} work={work} saved={savedIds.includes(work.id)} liked={likedIds.includes(work.id)} onOpen={() => setSelectedWork(work)} onSave={() => toggleSaved(work.id)} onLike={() => toggleLiked(work.id)} style={{ '--item-index': index }} />)}
+              {filteredWorks.map((work, index) => <WorkCard key={work.id} work={work} saved={savedIds.includes(work.id)} liked={likedIds.includes(work.id)} onOpen={() => openWork(work)} onSave={() => toggleSaved(work.id)} onLike={() => toggleLiked(work.id)} style={{ '--item-index': index }} />)}
             </div>
           ) : (
             <div className="empty-state"><div className="empty-symbol"><Sparkles size={22} /></div><h3>{activeView === 'saved' ? '这里还空着。' : '没有找到这件作品。'}</h3><p>{activeView === 'saved' ? '收藏喜欢的作品，它们会在这里等你。' : '换个关键词，或者探索其他媒介。'}</p><button onClick={() => { setQuery(''); setActiveType('all'); chooseView('discover'); }}>回到全部作品<ArrowRight size={15} /></button></div>
